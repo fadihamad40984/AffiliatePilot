@@ -1,0 +1,14 @@
+.container {
+  min-height: 100vh;
+  background: #f7fafc;
+}
+
+.main {
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 2rem;
+}
+
+.content {
+  width: 100%;
+}
