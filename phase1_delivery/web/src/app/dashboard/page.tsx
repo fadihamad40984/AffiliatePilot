@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { ReactNode } from 'react';
 import styles from './simple.module.css';
 
 const API_BASE = 'http://localhost:8000';
@@ -11,6 +12,48 @@ interface Stats {
   youtube_emails: number;
   website_emails: number;
   success_rate: number;
+}
+
+interface Projections {
+  daily: {
+    max_searches: number;
+    max_channels: number;
+    expected_emails: number;
+  };
+  weekly: {
+    max_channels: number;
+    expected_emails: number;
+  };
+  monthly: {
+    expected_emails: number;
+  };
+  metrics: {
+    current_success_rate: number;
+  };
+}
+
+interface Progress {
+  daily: {
+    goal: number;
+    actual: number;
+    remaining: number;
+    percentage: number;
+    status: string;
+  };
+  weekly: {
+    goal: number;
+    actual: number;
+    remaining: number;
+    percentage: number;
+    status: string;
+  };
+  monthly: {
+    goal: number;
+    actual: number;
+    remaining: number;
+    percentage: number;
+    status: string;
+  };
 }
 
 interface YouTuber {
@@ -40,6 +83,8 @@ interface DiscoveryRun {
 
 export default function DashboardPage() {
   const [stats, setStats] = useState<Stats | null>(null);
+  const [projections, setProjections] = useState<Projections | null>(null);
+  const [progress, setProgress] = useState<Progress | null>(null);
   const [youtubers, setYoutubers] = useState<YouTuber[]>([]);
   const [allYoutubers, setAllYoutubers] = useState<YouTuber[]>([]);
   const [loading, setLoading] = useState(true);
@@ -48,8 +93,20 @@ export default function DashboardPage() {
   const [showDiscoveryForm, setShowDiscoveryForm] = useState(false);
   const [discoveryQuery, setDiscoveryQuery] = useState('');
   const [maxResults, setMaxResults] = useState(100);
+  const [useExpansion, setUseExpansion] = useState(false);
   const [activeRuns, setActiveRuns] = useState<DiscoveryRun[]>([]);
   const [isRunning, setIsRunning] = useState(false);
+  
+  // Instantly.ai campaigns
+  const [campaigns, setCampaigns] = useState<Array<{id: string, name: string}>>([]);
+  const [selectedCampaign, setSelectedCampaign] = useState<string>('');
+  const [campaignsLoaded, setCampaignsLoaded] = useState(false);
+
+  // Push to Instantly state
+  const [showPushModal, setShowPushModal] = useState(false);
+  const [pushCampaign, setPushCampaign] = useState<string>('');
+  const [isPushing, setIsPushing] = useState(false);
+  const [pushResult, setPushResult] = useState<{success: boolean; message: string; pushed: number} | null>(null);
 
   const fetchData = async () => {
     try {
@@ -57,6 +114,22 @@ export default function DashboardPage() {
       if (statsRes.ok) {
         const statsData = await statsRes.json();
         setStats(statsData);
+      }
+
+      const projectionsRes = await fetch(`${API_BASE}/api/projections`);
+      if (projectionsRes.ok) {
+        const projectionsData = await projectionsRes.json();
+        if (projectionsData.success) {
+          setProjections(projectionsData);
+        }
+      }
+
+      const progressRes = await fetch(`${API_BASE}/api/progress`);
+      if (progressRes.ok) {
+        const progressData = await progressRes.json();
+        if (progressData.success) {
+          setProgress(progressData);
+        }
       }
 
       const ytRes = await fetch(`${API_BASE}/api/youtubers`);
@@ -71,6 +144,22 @@ export default function DashboardPage() {
         const runsData = await runsRes.json();
         setActiveRuns(Array.isArray(runsData) ? runsData : []);
         setIsRunning(runsData.length > 0);
+      }
+      
+      // Fetch Instantly campaigns if not already loaded
+      if (!campaignsLoaded) {
+        try {
+          const campaignsRes = await fetch(`${API_BASE}/api/instantly/campaigns`);
+          if (campaignsRes.ok) {
+            const campaignsData = await campaignsRes.json();
+            if (campaignsData.success && Array.isArray(campaignsData.campaigns)) {
+              setCampaigns(campaignsData.campaigns);
+              setCampaignsLoaded(true);
+            }
+          }
+        } catch (error) {
+          console.error('Error fetching campaigns:', error);
+        }
       }
     } catch (error) {
       console.error('Error fetching data:', error);
@@ -143,7 +232,9 @@ export default function DashboardPage() {
         },
         body: JSON.stringify({
           query: discoveryQuery,
-          max_results: maxResults
+          max_results: maxResults,
+          use_expansion: useExpansion,
+          campaign_id: selectedCampaign || null
         })
       });
 
@@ -158,6 +249,28 @@ export default function DashboardPage() {
     } catch (error) {
       console.error('Error starting discovery:', error);
       alert('Error starting discovery');
+    }
+  };
+
+  const pushToInstantly = async () => {
+    setIsPushing(true);
+    setPushResult(null);
+    try {
+      const response = await fetch(`${API_BASE}/api/instantly/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      const data = await response.json();
+      if (response.ok) {
+        setPushResult({ success: data.success, message: data.message, pushed: data.pushed });
+      } else {
+        setPushResult({ success: false, message: data.detail || 'Push failed', pushed: 0 });
+      }
+    } catch (error) {
+      setPushResult({ success: false, message: 'Network error', pushed: 0 });
+    } finally {
+      setIsPushing(false);
     }
   };
 
@@ -177,11 +290,56 @@ export default function DashboardPage() {
           >
             🚀 {isRunning ? 'Discovery Running...' : 'Start Discovery'}
           </button>
+          <button
+            className={styles.pushInstantlyBtn}
+            onClick={() => { setPushResult(null); setShowPushModal(true); }}
+            disabled={isPushing || !stats?.total_contacts}
+          >
+            ✉️ {isPushing ? 'Pushing...' : 'Push to Instantly'}
+          </button>
           <button className={styles.refreshBtn} onClick={() => fetchData()}>
             🔄 Refresh
           </button>
         </div>
       </div>
+
+      {/* Push to Instantly Modal */}
+      {showPushModal && (
+        <div className={styles.modal}>
+          <div className={styles.modalContent}>
+            <div className={styles.modalHeader}>
+              <h2>✉️ Push Contacts to Instantly</h2>
+              <button className={styles.closeBtn} onClick={() => setShowPushModal(false)}>✕</button>
+            </div>
+            <p style={{color: '#4a5568', marginBottom: '1rem'}}>
+              Push <strong>{stats?.total_contacts ?? 0}</strong> contacts from your database directly to your Instantly.ai campaign.
+            </p>
+            {pushResult && (
+              <div style={{
+                padding: '0.75rem 1rem',
+                borderRadius: '8px',
+                marginBottom: '1rem',
+                background: pushResult.success ? '#c6f6d5' : '#fed7d7',
+                color: pushResult.success ? '#22543d' : '#822727'
+              }}>
+                {pushResult.success ? '✅' : '❌'} {pushResult.message}
+              </div>
+            )}
+            <div className={styles.formActions}>
+              <button className={styles.cancelBtn} onClick={() => setShowPushModal(false)}>
+                Close
+              </button>
+              <button
+                className={styles.submitBtn}
+                onClick={pushToInstantly}
+                disabled={isPushing}
+              >
+                {isPushing ? '⏳ Pushing...' : '🚀 Push All Contacts'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showDiscoveryForm && (
         <div className={styles.modal}>
@@ -211,6 +369,47 @@ export default function DashboardPage() {
                 max="200"
               />
             </div>
+            
+            <div className={styles.formGroup}>
+              <label className={styles.checkboxLabel}>
+                <input
+                  type="checkbox"
+                  checked={useExpansion}
+                  onChange={(e) => setUseExpansion(e.target.checked)}
+                  className={styles.checkbox}
+                />
+                <span>🤖 Use Keyword Expansion (8x more results with AI)</span>
+              </label>
+              {useExpansion && (
+                <p className={styles.helpText}>
+                  ✨ AI will generate 8 similar keywords and search each one, then deduplicate results.
+                  Expected: 400-600 unique channels instead of 50-100.
+                </p>
+              )}
+            </div>
+            
+            {campaigns.length > 0 && (
+              <div className={styles.formGroup}>
+                <label>Instantly.ai Campaign (Optional)</label>
+                <select
+                  className={styles.formInput}
+                  value={selectedCampaign}
+                  onChange={(e) => setSelectedCampaign(e.target.value)}
+                >
+                  <option value="">📊 Export to CSV only</option>
+                  {campaigns.map((campaign) => (
+                    <option key={campaign.id} value={campaign.id}>
+                      🚀 {campaign.name}
+                    </option>
+                  ))}
+                </select>
+                {selectedCampaign && (
+                  <p className={styles.helpText}>
+                    ✉️ Leads will be pushed directly to Instantly.ai and saved as CSV backup
+                  </p>
+                )}
+              </div>
+            )}
 
             <div className={styles.formActions}>
               <button className={styles.cancelBtn} onClick={() => setShowDiscoveryForm(false)}>
@@ -254,19 +453,91 @@ export default function DashboardPage() {
             <div className={styles.statLabel}>Contacts Found</div>
           </div>
           <div className={styles.statCard}>
-            <div className={styles.statIcon}>📺</div>
-            <div className={styles.statValue}>{stats.youtube_emails}</div>
-            <div className={styles.statLabel}>YouTube Emails</div>
-          </div>
-          <div className={styles.statCard}>
-            <div className={styles.statIcon}>🌐</div>
-            <div className={styles.statValue}>{stats.website_emails}</div>
-            <div className={styles.statLabel}>Website Emails</div>
-          </div>
-          <div className={styles.statCard}>
             <div className={styles.statIcon}>📊</div>
             <div className={styles.statValue}>{(stats.success_rate || 0).toFixed(1)}%</div>
             <div className={styles.statLabel}>Success Rate</div>
+          </div>
+        </div>
+      )}
+
+      {/* Goals & Progress Tracking */}
+      {progress && (
+        <div className={styles.progressSection}>
+          <h2 className={styles.sectionTitle}>🎯 Goals & Progress</h2>
+          
+          {/* Daily Progress */}
+          <div className={styles.progressCard}>
+            <div className={styles.progressHeader}>
+              <div>
+                <h3 className={styles.progressTitle}>📅 Daily Goal</h3>
+                <p className={styles.progressSubtitle}>Target: {progress.daily.goal.toLocaleString()} contacts</p>
+              </div>
+              <div className={styles.progressStats}>
+                <span className={styles.progressActual}>{progress.daily.actual}</span>
+                <span className={styles.progressSeparator}>/</span>
+                <span className={styles.progressGoal}>{progress.daily.goal}</span>
+              </div>
+            </div>
+            <div className={styles.progressBarContainer}>
+              <div 
+                className={`${styles.progressBar} ${styles[progress.daily.status]}`}
+                style={{width: `${Math.min(progress.daily.percentage, 100)}%`}}
+              ></div>
+            </div>
+            <div className={styles.progressFooter}>
+              <span className={styles.progressPercentage}>{progress.daily.percentage}% Complete</span>
+              <span className={styles.progressRemaining}>{progress.daily.remaining} remaining</span>
+            </div>
+          </div>
+
+          {/* Weekly Progress */}
+          <div className={styles.progressCard}>
+            <div className={styles.progressHeader}>
+              <div>
+                <h3 className={styles.progressTitle}>📆 Weekly Goal</h3>
+                <p className={styles.progressSubtitle}>Target: {progress.weekly.goal.toLocaleString()} contacts</p>
+              </div>
+              <div className={styles.progressStats}>
+                <span className={styles.progressActual}>{progress.weekly.actual}</span>
+                <span className={styles.progressSeparator}>/</span>
+                <span className={styles.progressGoal}>{progress.weekly.goal}</span>
+              </div>
+            </div>
+            <div className={styles.progressBarContainer}>
+              <div 
+                className={`${styles.progressBar} ${styles[progress.weekly.status]}`}
+                style={{width: `${Math.min(progress.weekly.percentage, 100)}%`}}
+              ></div>
+            </div>
+            <div className={styles.progressFooter}>
+              <span className={styles.progressPercentage}>{progress.weekly.percentage}% Complete</span>
+              <span className={styles.progressRemaining}>{progress.weekly.remaining} remaining</span>
+            </div>
+          </div>
+
+          {/* Monthly Progress */}
+          <div className={styles.progressCard}>
+            <div className={styles.progressHeader}>
+              <div>
+                <h3 className={styles.progressTitle}>🗓️ Monthly Goal</h3>
+                <p className={styles.progressSubtitle}>Target: {progress.monthly.goal.toLocaleString()} contacts</p>
+              </div>
+              <div className={styles.progressStats}>
+                <span className={styles.progressActual}>{progress.monthly.actual}</span>
+                <span className={styles.progressSeparator}>/</span>
+                <span className={styles.progressGoal}>{progress.monthly.goal}</span>
+              </div>
+            </div>
+            <div className={styles.progressBarContainer}>
+              <div 
+                className={`${styles.progressBar} ${styles[progress.monthly.status]}`}
+                style={{width: `${Math.min(progress.monthly.percentage, 100)}%`}}
+              ></div>
+            </div>
+            <div className={styles.progressFooter}>
+              <span className={styles.progressPercentage}>{progress.monthly.percentage}% Complete</span>
+              <span className={styles.progressRemaining}>{progress.monthly.remaining} remaining</span>
+            </div>
           </div>
         </div>
       )}

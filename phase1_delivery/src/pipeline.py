@@ -1,44 +1,27 @@
-import asyncio
+"""Simple pipeline: Search YouTube -> Scrape -> Push to Instantly"""
 import logging
 from datetime import datetime
 from uuid import uuid4
-from typing import List, Dict
+from typing import List, Dict, Optional
 import csv
 import os
+import json
+from openai import OpenAI
 
 from .youtube_discovery import YouTubeDiscovery
 from .scraper_client import MrScrappyClient
-from .email_extractor import extract_email_and_name
-from .run_reporter import RunReport
+from .utils import extract_email_and_name
 from .db_runs import get_db
+from .instantly_client import InstantlyClient
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-def generate_instantly_export(contacts: List[Dict], campaign_name: str = "Default") -> str:
-    if not contacts:
-        return ""
-    
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    
-    os.makedirs("instantly_exports", exist_ok=True)
-    filename = os.path.join("instantly_exports", f"instantly_export_{campaign_name}_{timestamp}.csv")
-    
-    fieldnames = ['First Name', 'Email', 'Channel URL', 'Website']
-    
-    with open(filename, 'w', newline='', encoding='utf-8') as csvfile:
-        writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
-        writer.writeheader()
-        
-        for contact in contacts:
-            writer.writerow({
-                'First Name': contact.get('first_name', ''),
-                'Email': contact.get('email', ''),
-                'Channel URL': contact.get('channel_url', ''),
-                'Website': contact.get('website', '')
-            })
-    
-    return filename
+# ── Silence noisy third-party loggers ──
+for _noisy in ("httpx", "httpcore", "googleapiclient", "googleapiclient.discovery_cache",
+               "google.auth", "urllib3", "openai", "hpack"):
+    logging.getLogger(_noisy).setLevel(logging.WARNING)
+
 
 class Phase1Pipeline:
     
@@ -46,25 +29,71 @@ class Phase1Pipeline:
         self.config = config
         self.youtube = YouTubeDiscovery(config['youtube_api_key'])
         self.scraper = MrScrappyClient(config.get('scraper_url', 'https://mrscrappy.onrender.com'), config.get('scraper_key'))
-        self.db = get_db()
         
+        # SambaNova AI for keyword expansion
+        sambanova_key = config.get('sambanova_api_key')
+        if sambanova_key:
+            self.openai_client = OpenAI(
+                api_key=sambanova_key,
+                base_url=config.get('llm_base_url', 'https://api.sambanova.ai/v1')
+            )
+        else:
+            self.openai_client = None
+        
+        # Instantly.ai client
+        instantly_key = config.get('instantly_api_key')
+        self.instantly = InstantlyClient(instantly_key) if instantly_key else None
+        
+        self.db = get_db()
         self.run_id = str(uuid4())
         self.db_run_id = None
-        self.report = RunReport(
-            run_id=self.run_id,
-            started_at=datetime.now()
-        )
     
-    async def run(self, search_query: str, max_channels: int = 100):
-        self.report.search_query = search_query
+    def expand_keyword_with_llm(self, keyword: str, count: int = 8) -> List[str]:
+        """Expand single keyword into multiple variations using LLM"""
+        if not self.openai_client:
+            return [keyword]
         
-        print(f"🚀 Starting Phase 1 Pipeline - Run ID: {self.run_id}")
-        print(f"📝 Search Query: {search_query}")
-        print(f"🎯 Target: {max_channels} channels")
+        prompt = f"""Generate {count} similar but distinct search keywords for finding YouTube channels related to: "{keyword}"
+
+The keywords should:
+- Be variations that would return DIFFERENT search results
+- Target the same general niche or audience
+- Use different phrasing, angles, or subcategories
+
+Return ONLY a JSON array of keywords, nothing else.
+Example: ["keyword1", "keyword2", "keyword3"]"""
+
+        try:
+            response = self.openai_client.chat.completions.create(
+                model=self.config.get('llm_model', 'Meta-Llama-3.1-8B-Instruct'),
+                messages=[{"role": "user", "content": prompt}],
+                temperature=self.config.get('llm_temperature', 0.2),
+                max_tokens=500
+            )
+            
+            content = response.choices[0].message.content.strip()
+            keywords = json.loads(content)
+            
+            if keyword not in keywords:
+                keywords.insert(0, keyword)
+            
+            logger.info(f"✨ Expanded to {len(keywords)} keywords")
+            return keywords
+            
+        except Exception as e:
+            logger.error(f"LLM expansion failed: {e}")
+            return [keyword]
+    
+    async def run(self, search_query: str, max_channels: int = 100, use_expansion: bool = False) -> Dict:
+        """Main pipeline: search -> scrape -> push to Instantly"""
         
+        print(f"🚀 Starting Pipeline - Run ID: {self.run_id}")
+        print(f"📝 Query: {search_query} | Target: {max_channels} channels")
+        
+        # Create run record in DB
         if not self.db_run_id:
             try:
-                result = self.db.table("runs").insert({
+                self.db.table("runs").insert({
                     "id": self.run_id,
                     "niche": search_query,
                     "max_channels": max_channels,
@@ -72,196 +101,217 @@ class Phase1Pipeline:
                     "started_at": datetime.now().isoformat()
                 }).execute()
                 self.db_run_id = self.run_id
-                logger.info(f"Created run record: {self.db_run_id}")
             except Exception as e:
                 logger.error(f"Error creating run record: {e}")
-                self.db_run_id = None
         
+        # Step 1: Discover YouTube channels
         print("\n📺 Step 1: Discovering YouTube channels...")
+        if use_expansion:
+            channels = await self.discover_channels_with_expansion(search_query, max_channels)
+        else:
+            channels = await self.discover_channels(search_query, max_channels)
         
-        channels = await self.discover_channels(search_query, max_channels)
-        self.report.channels_discovered = len(channels)
         print(f"   ✅ Found {len(channels)} channels")
         
+        # Save channels to DB (single batch insert)
         if self.db_run_id:
-            for channel in channels:
-                try:
-                    self.db.table("run_channels").insert({
-                        "run_id": self.db_run_id,
-                        "channel_id": channel['channel_id'],
-                        "channel_title": channel['channel_title'],
-                        "custom_url": channel.get('custom_url'),
-                        "subscriber_count": channel.get('subscriber_count', 0),
-                        "website_url": channel.get('website_url'),
-                        "youtube_email": channel.get('youtube_email'),
-                        "youtube_first_name": channel.get('youtube_first_name'),
-                        "discovered_at": datetime.now().isoformat()
-                    }).execute()
-                except Exception as e:
-                    logger.error(f"Error saving channel {channel['channel_id']}: {e}")
+            from .db_runs import create_run_channels_batch
+            try:
+                create_run_channels_batch(self.db_run_id, channels)
+            except Exception as e:
+                logger.error(f"Error saving channels batch: {e}")
         
         if not channels:
             print("No channels found. Exiting.")
-            return self._finalize_report()
+            return self._finalize(0, 0)
 
-        print("\n🔗 Step 2 & 3: Processing Channels (Extract Website -> Scrape)...")
+        # Step 2: Process channels (extract emails from YouTube or scrape websites)
+        print("\n🔗 Step 2: Processing Channels...")
         
-        scraped_data = []
-        
-        self.report.channels_processed = 0
+        contacts = []
+        channels_with_youtube_email = 0
+        channels_with_website = 0
         
         for index, channel in enumerate(channels, 1):
-            self.report.channels_processed += 1
-            channel_title = channel.get('channel_title', 'Unknown')
             channel_id = channel['channel_id']
-            
+            channel_title = channel.get('channel_title', 'Unknown')
             youtube_email = channel.get('youtube_email')
             youtube_first_name = channel.get('youtube_first_name')
-            
             website_url = channel.get('website_url')
             
-            if not website_url and not youtube_email:
-                self.report.log_failure("no_website_or_email", channel_id, "No website in description and no email found")
-                continue
-            
+            # Priority 1: Email from YouTube description
             if youtube_email:
-                print(f"   ✅ Found email in YouTube description: {youtube_email}")
-                self.report.emails_extracted += 1
+                channels_with_youtube_email += 1
+                print(f"   [{index}/{len(channels)}] ✅ Email found: {youtube_email}")
                 
-                if self.db_run_id:
-                    try:
-                        self.db.table("run_scrapes").insert({
-                            "run_id": self.db_run_id,
-                            "channel_id": channel_id,
-                            "website_url": website_url,
-                            "owner_email": youtube_email,
-                            "owner_first_name": youtube_first_name,
-                            "scrape_source": "youtube_description",
-                            "scrape_status": "success",
-                            "scraped_at": datetime.now().isoformat()
-                        }).execute()
-                    except Exception as e:
-                        logger.error(f"Error saving YouTube email for {channel_id}: {e}")
+                self._save_scrape_to_db(channel_id, website_url, youtube_email, youtube_first_name)
                 
-                contact_entry = {
+                contacts.append({
                     'email': youtube_email,
                     'first_name': youtube_first_name,
                     'channel_url': channel.get('custom_url') or f"https://youtube.com/channel/{channel_id}",
                     'website': website_url or 'N/A'
-                }
-                scraped_data.append(contact_entry)
-                
-                continue
-                
-            if not website_url:
-                self.report.log_failure("no_website", channel_id, "No website in description")
-                continue
-                
-            self.report.websites_found += 1
-            
-            print(f"   🌐 Scraping website: {website_url}")
-            scrape_result = self.scraper.scrape_website(website_url)
-             
-            if not scrape_result.get('success'):
-                self.report.log_failure("scrape_error", channel_id, str(scrape_result.get('error')))
+                })
                 continue
             
-            self.report.websites_scraped += 1
-            
-            email = scrape_result.get('email')
-            first_name = scrape_result.get('first_name')
-            phone = scrape_result.get('phone')
-            business_name = scrape_result.get('business_name')
-            
-            if not email:
-                extracted_email, extracted_name = extract_email_and_name(scrape_result.get('text', ''))
-                email = extracted_email
-                first_name = first_name or extracted_name
-            
-            if email:
-                self.report.emails_extracted += 1
+            # Priority 2: Scrape website if available
+            if website_url:
+                channels_with_website += 1
+                print(f"   [{index}/{len(channels)}] 🌐 Scraping: {website_url}")
                 
-                if self.db_run_id:
-                    try:
-                        self.db.table("run_scrapes").insert({
-                            "run_id": self.db_run_id,
-                            "channel_id": channel_id,
-                            "website_url": website_url,
-                            "owner_email": email,
-                            "owner_first_name": first_name,
-                            "owner_phone": phone,
-                            "business_name": business_name,
-                            "scrape_source": "website_scrape",
-                            "scrape_status": "success",
-                            "scraped_at": datetime.now().isoformat()
-                        }).execute()
-                    except Exception as e:
-                        logger.error(f"Error saving website scrape for {channel_id}: {e}")
+                scrape_result = self.scraper.safe_scrape(website_url)
                 
-                contact_entry = {
-                    'email': email,
-                    'first_name': first_name,
-                    'channel_url': channel.get('custom_url') or f"https://youtube.com/channel/{channel_id}",
-                    'website': website_url
-                }
-                scraped_data.append(contact_entry)
-            else:
-                self.report.log_failure("no_email", channel_id, "No email found in website")
-
-        print(f"\n📤 Step 5: Generating Instantly export for {len(scraped_data)} records...")
+                if scrape_result.get('success'):
+                    email = scrape_result.get('email')
+                    first_name = scrape_result.get('first_name')
+                    
+                    # Fallback: extract from text if not found
+                    if not email:
+                        extracted_email, extracted_name = extract_email_and_name(scrape_result.get('text', ''))
+                        email = extracted_email
+                        first_name = first_name or extracted_name
+                    
+                    if email:
+                        self._save_scrape_to_db(channel_id, website_url, email, first_name, 
+                                              scrape_result.get('phone'), scrape_result.get('business_name'))
+                        
+                        contacts.append({
+                            'email': email,
+                            'first_name': first_name,
+                            'channel_url': channel.get('custom_url') or f"https://youtube.com/channel/{channel_id}",
+                            'website': website_url
+                        })
         
+        print(f"\n📊 Summary:")
+        print(f"   • Total channels: {len(channels)}")
+        print(f"   • Emails from YouTube: {channels_with_youtube_email}")
+        print(f"   • Scraped websites: {channels_with_website}")
+        print(f"   • Total contacts: {len(contacts)}")
+        
+        # Step 3: Export and push to Instantly
         export_file = ""
-        if scraped_data:
-            export_file = generate_instantly_export(scraped_data, self.config.get('campaign_name', 'Carter'))
-            self.report.instantly_records = len(scraped_data)
-            print(f"   ✅ Created {export_file}")
-        else:
-            print("   ⚠️ No records to export.")
+        if contacts:
+            # Generate CSV backup
+            export_file = self._generate_csv(contacts, self.config.get('campaign_name', 'Default'))
+            print(f"\n📤 CSV Export: {export_file}")
+            
+            # Push to Instantly.ai
+            campaign_id = self.config.get('instantly_campaign_id')
+            if self.instantly and campaign_id:
+                print(f"\n🚀 Pushing {len(contacts)} leads to Instantly campaign...")
+                
+                instantly_leads = [{
+                    'email': c.get('email', ''),
+                    'first_name': c.get('first_name', ''),
+                    'custom_variables': {
+                        'channel_url': c.get('channel_url', ''),
+                        'website': c.get('website', '')
+                    }
+                } for c in contacts]
+                
+                result = self.instantly.add_leads_to_campaign(campaign_id, instantly_leads)
+                if result.get('success'):
+                    print(f"   ✅ Successfully pushed {result.get('count', 0)} leads to Instantly")
+                else:
+                    print(f"   ⚠️  Failed to push to Instantly: {result.get('error', 'Unknown error')}")
         
-        result = self._finalize_report(export_file)
-        return result
+        return self._finalize(len(channels), len(contacts), export_file)
     
-    def _finalize_report(self, export_file=""):
+    def _save_scrape_to_db(self, channel_id: str, website_url: Optional[str], 
+                           email: str, first_name: Optional[str], 
+                           phone: Optional[str] = None, business_name: Optional[str] = None):
+        """Save scrape result to database"""
+        if not self.db_run_id:
+            return
+        
+        try:
+            self.db.table("run_scrapes").insert({
+                "run_id": self.db_run_id,
+                "channel_id": channel_id,
+                "website_url": website_url,
+                "owner_email": email,
+                "owner_first_name": first_name,
+                "owner_phone": phone,
+                "scrape_status": "success",
+                "scraped_at": datetime.now().isoformat()
+            }).execute()
+        except Exception as e:
+            logger.error(f"Error saving scrape: {e}")
+    
+    def _generate_csv(self, contacts: List[Dict], campaign_name: str) -> str:
+        """Generate CSV export file"""
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        os.makedirs("instantly_exports", exist_ok=True)
+        filename = os.path.join("instantly_exports", f"instantly_export_{campaign_name}_{timestamp}.csv")
+        
+        with open(filename, 'w', newline='', encoding='utf-8') as csvfile:
+            writer = csv.DictWriter(csvfile, fieldnames=['First Name', 'Email', 'Channel URL', 'Website'])
+            writer.writeheader()
+            
+            for contact in contacts:
+                writer.writerow({
+                    'First Name': contact.get('first_name', ''),
+                    'Email': contact.get('email', ''),
+                    'Channel URL': contact.get('channel_url', ''),
+                    'Website': contact.get('website', '')
+                })
+        
+        return filename
+    
+    def _finalize(self, channels_found: int, contacts_found: int, export_file: str = "") -> Dict:
+        """Update database and return results"""
         if self.db_run_id:
             try:
                 self.db.table("runs").update({
                     "status": "completed",
-                    "total_channels_found": self.report.channels_discovered,
-                    "total_channels_scraped": self.report.websites_scraped,
-                    "total_contacts": self.report.emails_extracted,
+                    "total_channels_found": channels_found,
+                    "total_contacts": contacts_found,
                     "completed_at": datetime.now().isoformat()
                 }).eq("id", self.db_run_id).execute()
             except Exception as e:
                 logger.error(f"Error updating run status: {e}")
         
-        self.report.completed_at = datetime.now()
-        self.report.duration_seconds = (
-            self.report.completed_at - self.report.started_at
-        ).total_seconds()
-        
-        report_text = self.report.generate_report()
-        
-        os.makedirs("reports", exist_ok=True)
-        report_file = os.path.join("reports", f"run_report_{self.run_id}.txt")
-        with open(report_file, 'w', encoding='utf-8') as f:
-            f.write(report_text)
-        
-        print(f"\n📊 Run report saved: {report_file}")
-        
         return {
             'export_file': export_file,
-            'report_file': report_file,
             'stats': {
-                'discovered': self.report.channels_discovered,
-                'exported': self.report.instantly_records,
-                'processed': self.report.channels_processed
+                'discovered': channels_found,
+                'exported': contacts_found
             }
         }
     
-    async def discover_channels(self, query: str, max_results: int):
-        channel_ids = self.youtube.search_channels(query, max_results)
+    async def discover_channels(self, query: str, max_results: int) -> List[Dict]:
+        """Simple channel discovery"""
+        result = self.youtube.search_channels(query, max_results)
+        channel_ids = result['channel_ids']
+        
         if not channel_ids:
             return []
             
-        details = self.youtube.get_channel_details(channel_ids)
-        return details
+        return self.youtube.get_channel_details(channel_ids)
+    
+    async def discover_channels_with_expansion(self, query: str, max_results: int) -> List[Dict]:
+        """Channel discovery with keyword expansion"""
+        keywords = self.expand_keyword_with_llm(query, count=8)
+        results_per_keyword = max_results // len(keywords) if len(keywords) > 1 else max_results
+        
+        all_channels = []
+        
+        for idx, keyword in enumerate(keywords, 1):
+            print(f"\n   🔍 [{idx}/{len(keywords)}] Searching: '{keyword}'")
+            
+            result = self.youtube.search_channels(keyword, results_per_keyword)
+            channel_ids = result['channel_ids']
+            
+            if not channel_ids:
+                print(f"      ⚠️  No channels found")
+                continue
+            
+            details = self.youtube.get_channel_details(channel_ids)
+            all_channels.extend(details)
+            print(f"      ✅ Found {len(details)} channels")
+        
+        # Deduplicate by email
+        unique_channels = self.youtube.deduplicate_by_email(all_channels)
+        print(f"\n   ✨ After deduplication: {len(unique_channels)} unique channels")
+        
+        return unique_channels

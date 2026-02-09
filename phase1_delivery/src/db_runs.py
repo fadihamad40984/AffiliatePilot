@@ -46,7 +46,7 @@ def create_run(user_id: str, niche: str, max_channels: int = 50) -> Optional[Dic
         result = db.table("runs").insert(data).execute()
         return result.data[0] if result.data else None
     except Exception as e:
-        print(f"Error creating run: {e}")
+
         return None
 
 def update_run(run_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -55,7 +55,7 @@ def update_run(run_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]
         result = db.table("runs").update(updates).eq("id", run_id).execute()
         return result.data[0] if result.data else None
     except Exception as e:
-        print(f"Error updating run: {e}")
+
         return None
 
 def get_run_by_id(run_id: str) -> Optional[Dict[str, Any]]:
@@ -64,7 +64,6 @@ def get_run_by_id(run_id: str) -> Optional[Dict[str, Any]]:
         result = db.table("runs").select("*").eq("id", run_id).execute()
         return result.data[0] if result.data else None
     except Exception as e:
-        print(f"Error getting run: {e}")
         return None
 
 def get_runs_by_user(user_id: str, limit: int = 50) -> List[Dict[str, Any]]:
@@ -87,7 +86,29 @@ def get_all_runs(limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
 
 def create_run_channel(run_id: str, channel_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     db = get_db()
-    data = {
+    data = _build_channel_row(run_id, channel_data)
+    try:
+        result = db.table("run_channels").insert(data).execute()
+        return result.data[0] if result.data else None
+    except Exception as e:
+        return None
+
+
+def create_run_channels_batch(run_id: str, channels: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Insert all channels in a single DB call."""
+    if not channels:
+        return []
+    db = get_db()
+    rows = [_build_channel_row(run_id, ch) for ch in channels]
+    try:
+        result = db.table("run_channels").insert(rows).execute()
+        return result.data if result.data else []
+    except Exception as e:
+        return []
+
+
+def _build_channel_row(run_id: str, channel_data: Dict[str, Any]) -> Dict[str, Any]:
+    return {
         "run_id": run_id,
         "channel_id": channel_data.get("channel_id"),
         "channel_title": channel_data.get("channel_title"),
@@ -103,12 +124,6 @@ def create_run_channel(run_id: str, channel_data: Dict[str, Any]) -> Optional[Di
         "youtube_first_name": channel_data.get("youtube_first_name"),
         "discovered_at": datetime.now(timezone.utc).isoformat(),
     }
-    try:
-        result = db.table("run_channels").insert(data).execute()
-        return result.data[0] if result.data else None
-    except Exception as e:
-        print(f"Error creating run channel: {e}")
-        return None
 
 def get_run_channels(run_id: str, limit: int = 500) -> List[Dict[str, Any]]:
     db = get_db()
@@ -116,7 +131,6 @@ def get_run_channels(run_id: str, limit: int = 500) -> List[Dict[str, Any]]:
         result = db.table("run_channels").select("*").eq("run_id", run_id).order("discovered_at", desc=True).limit(limit).execute()
         return result.data if result.data else []
     except Exception as e:
-        print(f"Error getting run channels: {e}")
         return []
 
 def create_run_scrape(run_id: str, channel_id: str, scrape_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -140,7 +154,7 @@ def create_run_scrape(run_id: str, channel_id: str, scrape_data: Dict[str, Any])
         result = db.table("run_scrapes").insert(data).execute()
         return result.data[0] if result.data else None
     except Exception as e:
-        print(f"Error creating run scrape: {e}")
+
         return None
 
 def get_run_scrapes(run_id: str, limit: int = 500) -> List[Dict[str, Any]]:
@@ -149,7 +163,6 @@ def get_run_scrapes(run_id: str, limit: int = 500) -> List[Dict[str, Any]]:
         result = db.table("run_scrapes").select("*").eq("run_id", run_id).order("scraped_at", desc=True).limit(limit).execute()
         return result.data if result.data else []
     except Exception as e:
-        print(f"Error getting run scrapes: {e}")
         return []
 
 def get_run_scrapes_with_contact(run_id: str) -> List[Dict[str, Any]]:
@@ -158,5 +171,5 @@ def get_run_scrapes_with_contact(run_id: str) -> List[Dict[str, Any]]:
         result = db.table("run_scrapes").select("*").eq("run_id", run_id).neq("owner_email", None).order("scraped_at", desc=True).execute()
         return result.data if result.data else []
     except Exception as e:
-        print(f"Error getting run scrapes with contact: {e}")
+
         return []

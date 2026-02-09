@@ -10,7 +10,7 @@ class MrScrappyClient:
         self.base_url = api_url.rstrip('/')
         self.api_key = api_key
         self.fetch_endpoint = f"{self.base_url}/fetch-page"
-        logger.info(f"Initialized MRSCRAPPY client with URL: {self.base_url}")
+        logger.debug(f"Initialized MRSCRAPPY client with URL: {self.base_url}")
         
     @retry(
         stop=stop_after_attempt(3),
@@ -18,7 +18,7 @@ class MrScrappyClient:
         retry=retry_if_exception_type((requests.Timeout, requests.ConnectionError))
     )
     def scrape_website(self, url: str) -> dict:
-        logger.info(f"Scraping {url} via MRSCRAPPY API...")
+        logger.debug(f"Scraping {url} via MRSCRAPPY API...")
         
         try:
             response = requests.post(
