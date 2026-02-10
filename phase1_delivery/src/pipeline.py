@@ -6,7 +6,6 @@ from typing import List, Dict, Optional
 import csv
 import os
 import json
-from openai import OpenAI
 
 from .youtube_discovery import YouTubeDiscovery
 from .scraper_client import MrScrappyClient
