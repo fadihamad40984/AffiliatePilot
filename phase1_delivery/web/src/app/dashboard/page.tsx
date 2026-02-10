@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react';
 import { ReactNode } from 'react';
 import styles from './simple.module.css';
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'https://affiliatepilot.onrender.com';
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || '';
 
 interface Stats {
   total_youtubers: number;
