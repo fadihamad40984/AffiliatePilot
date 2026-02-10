@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: affiliatepilot-api
+    runtime: python
+    region: oregon
+    rootDir: phase1_delivery
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn api:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: YOUTUBE_API_KEY
+        sync: false
+      - key: SAMBANOVA_API_KEY
+        sync: false
+      - key: MR_SCRAPPY_API_KEY
+        sync: false
+      - key: MR_SCRAPPY_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_KEY
+        sync: false
+      - key: INSTANTLY_API_KEY
+        sync: false
+      - key: INSTANTLY_CAMPAIGN_ID
+        sync: false
+      - key: LOG_LEVEL
+        value: INFO
+      - key: MAX_CONCURRENT_SCRAPES
+        value: "5"
+      - key: PYTHON_VERSION
+        value: "3.11.0"

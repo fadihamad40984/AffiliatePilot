@@ -13,12 +13,15 @@ from src.db_runs import get_db
 from src.pipeline import Phase1Pipeline
 from src.instantly_client import InstantlyClient
 
+import warnings
+warnings.filterwarnings("ignore", category=FutureWarning, module="google")
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # ── Silence noisy third-party loggers ──
 for _noisy in ("httpx", "httpcore", "googleapiclient", "googleapiclient.discovery_cache",
-               "google.auth", "urllib3", "openai", "hpack"):
+               "google.auth", "urllib3", "openai", "hpack", "uvicorn.access"):
     logging.getLogger(_noisy).setLevel(logging.WARNING)
 
 load_dotenv(os.path.join(os.path.dirname(__file__), 'config', '.env'))

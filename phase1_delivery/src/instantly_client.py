@@ -27,7 +27,13 @@ class InstantlyClient:
             )
             
             if response.status_code in (200, 201):
-                return response.json()
+                data = response.json()
+                # v2 API wraps campaigns in {"items": [...]}
+                if isinstance(data, dict):
+                    return data.get("items", [])
+                if isinstance(data, list):
+                    return data
+                return []
             else:
                 logger.error(f"Instantly.ai error: {response.status_code} - {response.text}")
                 return []
