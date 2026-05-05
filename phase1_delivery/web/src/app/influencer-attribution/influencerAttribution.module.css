@@ -1,0 +1,530 @@
+.page {
+  width: min(1480px, calc(100% - 32px));
+  margin: 0 auto;
+  padding: 32px 0 48px;
+  color: #172033;
+}
+
+.hero,
+.card,
+.detailCard {
+  background: #ffffff;
+  border: 1px solid #dfe5ee;
+  border-radius: 8px;
+  box-shadow: 0 14px 40px rgba(23, 32, 51, 0.08);
+}
+
+.hero {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 24px;
+  align-items: start;
+  padding: 34px;
+  margin-bottom: 18px;
+}
+
+.eyebrow {
+  margin: 0 0 8px;
+  color: #6a4a16;
+  font-size: 0.78rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.hero h1 {
+  margin: 0;
+  font-size: clamp(2.1rem, 4vw, 4.1rem);
+  line-height: 1;
+  letter-spacing: 0;
+}
+
+.subtitle {
+  max-width: 720px;
+  margin: 14px 0 0;
+  color: #5d6879;
+  font-size: 1.08rem;
+  line-height: 1.6;
+}
+
+.heroActions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.primaryButton,
+.secondaryButton,
+.primaryLink,
+.copyButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 42px;
+  padding: 0 16px;
+  border-radius: 8px;
+  border: 0;
+  font: inherit;
+  font-weight: 850;
+  cursor: pointer;
+  text-decoration: none;
+  transition: transform 160ms ease, box-shadow 160ms ease, background 160ms ease;
+}
+
+.primaryButton,
+.primaryLink {
+  background: #214f4a;
+  color: #ffffff;
+}
+
+.secondaryButton,
+.copyButton {
+  background: #f3f6f8;
+  color: #172033;
+  border: 1px solid #d4dce7;
+}
+
+.primaryButton:hover,
+.secondaryButton:hover,
+.primaryLink:hover,
+.copyButton:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 24px rgba(23, 32, 51, 0.12);
+}
+
+.workflow {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.workflowStep {
+  min-height: 160px;
+  padding: 18px;
+  border: 1px solid #dfe5ee;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.workflowStep span {
+  display: inline-flex;
+  width: 32px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 14px;
+  border-radius: 50%;
+  background: #214f4a;
+  color: #ffffff;
+  font-weight: 900;
+}
+
+.workflowStep h2 {
+  margin: 0 0 8px;
+  font-size: 1rem;
+}
+
+.workflowStep p {
+  margin: 0;
+  color: #627087;
+  line-height: 1.5;
+  font-size: 0.92rem;
+}
+
+.metricsGrid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.metricCard {
+  min-height: 112px;
+  padding: 18px;
+  border-radius: 8px;
+  background: #172033;
+  color: #ffffff;
+}
+
+.metricCard span {
+  display: block;
+  min-height: 34px;
+  color: #c9d2df;
+  font-size: 0.82rem;
+  font-weight: 850;
+}
+
+.metricCard strong {
+  display: block;
+  margin-top: 8px;
+  font-size: 1.9rem;
+  line-height: 1;
+  letter-spacing: 0;
+}
+
+.notice {
+  margin-bottom: 18px;
+  padding: 12px 14px;
+  border: 1px solid #b8d9d1;
+  border-radius: 8px;
+  background: #edf7f4;
+  color: #194f48;
+  font-weight: 800;
+}
+
+.contentGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 390px;
+  gap: 18px;
+  align-items: start;
+}
+
+.mainColumn {
+  display: grid;
+  gap: 18px;
+}
+
+.card,
+.detailCard {
+  padding: 24px;
+}
+
+.sectionHeader,
+.detailHeader {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: flex-start;
+  margin-bottom: 18px;
+}
+
+.sectionHeader h2,
+.detailHeader h2,
+.emptyDetail h2 {
+  margin: 0;
+  font-size: 1.22rem;
+  letter-spacing: 0;
+}
+
+.sectionHeader p,
+.detailHeader p,
+.emptyDetail p {
+  margin: 6px 0 0;
+  color: #627087;
+  line-height: 1.5;
+}
+
+.countPill,
+.statusPill {
+  display: inline-flex;
+  min-height: 28px;
+  padding: 0 10px;
+  align-items: center;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+.countPill {
+  background: #eef2f6;
+  color: #536274;
+}
+
+.statusActive {
+  background: #e6f5ef;
+  color: #176043;
+}
+
+.statusPaused {
+  background: #fff4dc;
+  color: #765000;
+}
+
+.statusExpired {
+  background: #fff0ed;
+  color: #9f2f1d;
+}
+
+.formGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.formGrid label {
+  display: grid;
+  gap: 7px;
+  color: #334056;
+  font-size: 0.84rem;
+  font-weight: 850;
+}
+
+.formGrid input,
+.formGrid select,
+.formGrid textarea,
+.controls input,
+.controls select {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #172033;
+  font: inherit;
+}
+
+.formGrid textarea {
+  min-height: 92px;
+  padding-top: 10px;
+  resize: vertical;
+}
+
+.formGrid input:focus,
+.formGrid select:focus,
+.formGrid textarea:focus,
+.controls input:focus,
+.controls select:focus {
+  outline: 3px solid rgba(33, 79, 74, 0.18);
+  border-color: #214f4a;
+}
+
+.fullField,
+.generatedUrl {
+  grid-column: span 3;
+}
+
+.generatedUrl {
+  display: grid;
+  gap: 6px;
+  padding: 14px;
+  border: 1px solid #dfe5ee;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.generatedUrl span,
+.linkBox span {
+  color: #627087;
+  font-size: 0.78rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.generatedUrl strong,
+.linkBox strong {
+  color: #172033;
+  font-size: 0.95rem;
+  overflow-wrap: anywhere;
+}
+
+.controls {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) 170px 170px;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.tableWrap {
+  overflow-x: auto;
+  border: 1px solid #dfe5ee;
+  border-radius: 8px;
+}
+
+.table {
+  width: 100%;
+  min-width: 1120px;
+  border-collapse: collapse;
+}
+
+.table th,
+.table td {
+  padding: 14px;
+  border-bottom: 1px solid #e6ebf2;
+  text-align: left;
+  vertical-align: top;
+  font-size: 0.9rem;
+}
+
+.table th {
+  background: #f3f6f8;
+  color: #566479;
+  font-size: 0.74rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.table tbody tr {
+  cursor: pointer;
+}
+
+.table tbody tr:hover,
+.selectedRow {
+  background: #edf7f4;
+}
+
+.table td strong {
+  display: block;
+  color: #172033;
+}
+
+.table td span {
+  display: block;
+  margin-top: 4px;
+  color: #667389;
+  font-size: 0.82rem;
+}
+
+.urlCell {
+  max-width: 280px;
+  overflow-wrap: anywhere;
+  color: #214f4a;
+  font-weight: 750;
+}
+
+.detailCard {
+  position: sticky;
+  top: 20px;
+}
+
+.detailHeader span {
+  display: block;
+  color: #667389;
+  font-size: 0.78rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.linkBox {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  margin-bottom: 16px;
+  border: 1px solid #dfe5ee;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.detailStats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.detailStats .metricCard {
+  min-height: 90px;
+  padding: 14px;
+}
+
+.detailStats .metricCard span {
+  min-height: 0;
+}
+
+.detailStats .metricCard strong {
+  font-size: 1.45rem;
+}
+
+.detailList {
+  display: grid;
+  gap: 12px;
+}
+
+.detailItem {
+  display: grid;
+  gap: 4px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #e6ebf2;
+}
+
+.detailItem span {
+  color: #667389;
+  font-size: 0.78rem;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.detailItem strong {
+  color: #172033;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.emptyDetail {
+  padding: 28px 18px;
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
+  background: #f8fafc;
+  text-align: center;
+}
+
+@media (max-width: 1200px) {
+  .hero,
+  .contentGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .heroActions {
+    justify-content: flex-start;
+  }
+
+  .workflow {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .metricsGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .detailCard {
+    position: static;
+  }
+}
+
+@media (max-width: 760px) {
+  .page {
+    width: min(100% - 20px, 1480px);
+    padding-top: 16px;
+  }
+
+  .hero,
+  .card,
+  .detailCard {
+    padding: 18px;
+  }
+
+  .workflow,
+  .metricsGrid,
+  .formGrid,
+  .controls {
+    grid-template-columns: 1fr;
+  }
+
+  .fullField,
+  .generatedUrl {
+    grid-column: auto;
+  }
+
+  .heroActions,
+  .primaryButton,
+  .secondaryButton,
+  .primaryLink {
+    width: 100%;
+  }
+
+  .metricCard {
+    min-height: 92px;
+  }
+
+  .metricCard span {
+    min-height: 0;
+  }
+}
