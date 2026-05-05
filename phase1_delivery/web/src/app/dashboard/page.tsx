@@ -1,639 +1,515 @@
-'use client';
+"use client";
 
-import { useState, useEffect } from 'react';
-import { ReactNode } from 'react';
-import styles from './simple.module.css';
+import { useMemo, useState } from "react";
+import {
+  DISCOVERY_CATEGORIES,
+  DiscoveryCategory,
+  resolveDiscoveryCategory,
+} from "@/data/demoDiscoveryCategories";
+import { DISCOVERY_PROGRESS_STEPS } from "@/data/demoDiscoveryProgress";
+import {
+  CSV_COLUMNS,
+  DemoCreatorLead,
+  LeadStatus,
+  getLeadsForCategory,
+} from "@/data/demoCreatorLeads";
+import styles from "./simple.module.css";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || '';
+type RunStatus = "Idle" | "Running" | "Completed" | "Error";
+type StatusFilter = "All" | LeadStatus;
 
-interface Stats {
-  total_youtubers: number;
-  total_contacts: number;
-  youtube_emails: number;
-  website_emails: number;
-  success_rate: number;
+const STATUS_FILTERS: StatusFilter[] = ["All", "Ready", "Needs Review", "Missing Email"];
+const MAX_RESULTS = 25;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function formatNumber(value: number) {
+  return new Intl.NumberFormat("en-US").format(value);
 }
 
-interface Projections {
-  daily: {
-    max_searches: number;
-    max_channels: number;
-    expected_emails: number;
-  };
-  weekly: {
-    max_channels: number;
-    expected_emails: number;
-  };
-  monthly: {
-    expected_emails: number;
-  };
-  metrics: {
-    current_success_rate: number;
-  };
+function escapeCsvValue(value: string | number) {
+  const stringValue = String(value ?? "");
+  if (/[",\n\r]/.test(stringValue)) {
+    return `"${stringValue.replace(/"/g, '""')}"`;
+  }
+  return stringValue;
 }
 
-interface Progress {
-  daily: {
-    goal: number;
-    actual: number;
-    remaining: number;
-    percentage: number;
-    status: string;
-  };
-  weekly: {
-    goal: number;
-    actual: number;
-    remaining: number;
-    percentage: number;
-    status: string;
-  };
-  monthly: {
-    goal: number;
-    actual: number;
-    remaining: number;
-    percentage: number;
-    status: string;
-  };
+function generateCsv(records: DemoCreatorLead[]) {
+  const header = CSV_COLUMNS.join(",");
+  const rows = records.map((record) =>
+    CSV_COLUMNS.map((column) => escapeCsvValue(record[column])).join(",")
+  );
+
+  return [header, ...rows].join("\r\n");
 }
 
-interface YouTuber {
-  channel_id: string;
-  channel_title: string;
-  channel_url: string;
-  subscribers: number;
-  website_url: string | null;
-  youtube_email: string | null;
-  scraped_email: string | null;
-  first_name: string | null;
-  phone: string | null;
-  business_name: string | null;
-  email_source: string | null;
-  discovered_at: string;
-  has_contact: boolean;
-}
+function downloadCsv(records: DemoCreatorLead[]) {
+  const blob = new Blob([generateCsv(records)], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
 
-interface DiscoveryRun {
-  run_id: string;
-  query: string;
-  status: string;
-  message: string;
-  channels_found: number;
-  contacts_found: number;
+  link.href = url;
+  link.download = "creator-leads-export.csv";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
 }
 
 export default function DashboardPage() {
-  const [stats, setStats] = useState<Stats | null>(null);
-  const [projections, setProjections] = useState<Projections | null>(null);
-  const [progress, setProgress] = useState<Progress | null>(null);
-  const [youtubers, setYoutubers] = useState<YouTuber[]>([]);
-  const [allYoutubers, setAllYoutubers] = useState<YouTuber[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [searchQuery, setSearchQuery] = useState('');
-  
-  const [showDiscoveryForm, setShowDiscoveryForm] = useState(false);
-  const [discoveryQuery, setDiscoveryQuery] = useState('');
-  const [maxResults, setMaxResults] = useState(100);
-  const [useExpansion, setUseExpansion] = useState(false);
-  const [activeRuns, setActiveRuns] = useState<DiscoveryRun[]>([]);
-  const [isRunning, setIsRunning] = useState(false);
-  
-  // Instantly.ai campaigns
-  const [campaigns, setCampaigns] = useState<Array<{id: string, name: string}>>([]);
-  const [selectedCampaign, setSelectedCampaign] = useState<string>('');
-  const [campaignsLoaded, setCampaignsLoaded] = useState(false);
+  const [categoryInput, setCategoryInput] = useState("");
+  const [selectedCategory, setSelectedCategory] = useState<DiscoveryCategory | undefined>();
+  const [runStatus, setRunStatus] = useState<RunStatus>("Idle");
+  const [activeProgressStep, setActiveProgressStep] = useState<number | null>(null);
+  const [completedProgressSteps, setCompletedProgressSteps] = useState<number[]>([]);
+  const [records, setRecords] = useState<DemoCreatorLead[]>([]);
+  const [resultSearch, setResultSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("All");
+  const [selectedLead, setSelectedLead] = useState<DemoCreatorLead | null>(null);
+  const [notification, setNotification] = useState("");
+  const [maxResults] = useState(MAX_RESULTS);
 
-  // Push to Instantly state
-  const [showPushModal, setShowPushModal] = useState(false);
-  const [pushCampaign, setPushCampaign] = useState<string>('');
-  const [isPushing, setIsPushing] = useState(false);
-  const [pushResult, setPushResult] = useState<{success: boolean; message: string; pushed: number} | null>(null);
+  const visibleRecords = useMemo(() => {
+    const query = resultSearch.trim().toLowerCase();
 
-  const fetchData = async () => {
-    try {
-      const statsRes = await fetch(`${API_BASE}/api/stats`);
-      if (statsRes.ok) {
-        const statsData = await statsRes.json();
-        setStats(statsData);
-      }
+    return records.filter((record) => {
+      const matchesStatus = statusFilter === "All" || record.status === statusFilter;
+      const matchesSearch =
+        !query ||
+        [
+          record.channelName,
+          record.creatorName,
+          record.businessName,
+          record.niche,
+          record.email,
+          record.contactSource,
+          record.reasonFound,
+          record.notes,
+        ].some((value) => value.toLowerCase().includes(query));
 
-      const projectionsRes = await fetch(`${API_BASE}/api/projections`);
-      if (projectionsRes.ok) {
-        const projectionsData = await projectionsRes.json();
-        if (projectionsData.success) {
-          setProjections(projectionsData);
-        }
-      }
+      return matchesStatus && matchesSearch;
+    });
+  }, [records, resultSearch, statusFilter]);
 
-      const progressRes = await fetch(`${API_BASE}/api/progress`);
-      if (progressRes.ok) {
-        const progressData = await progressRes.json();
-        if (progressData.success) {
-          setProgress(progressData);
-        }
-      }
+  const metrics = useMemo(() => {
+    const channelsScanned = records.length;
+    const contactsFound = records.filter((record) => record.email).length;
+    const emailFoundRate = records.length ? Math.round((contactsFound / records.length) * 100) : 0;
+    const readyForOutreach = records.filter((record) => record.status === "Ready").length;
+    const needsReview = records.filter((record) => record.status === "Needs Review").length;
+    const queuedToInstantly = records.filter((record) => record.instantlyStatus === "Queued").length;
 
-      const ytRes = await fetch(`${API_BASE}/api/youtubers`);
-      if (ytRes.ok) {
-        const ytData = await ytRes.json();
-        setAllYoutubers(Array.isArray(ytData) ? ytData : []);
-        setYoutubers(Array.isArray(ytData) ? ytData : []);
-      }
-      
-      const runsRes = await fetch(`${API_BASE}/api/discovery/active`);
-      if (runsRes.ok) {
-        const runsData = await runsRes.json();
-        setActiveRuns(Array.isArray(runsData) ? runsData : []);
-        setIsRunning(runsData.length > 0);
-      }
-      
-      // Fetch Instantly campaigns if not already loaded
-      if (!campaignsLoaded) {
-        try {
-          const campaignsRes = await fetch(`${API_BASE}/api/instantly/campaigns`);
-          if (campaignsRes.ok) {
-            const campaignsData = await campaignsRes.json();
-            if (campaignsData.success && Array.isArray(campaignsData.campaigns)) {
-              setCampaigns(campaignsData.campaigns);
-              setCampaignsLoaded(true);
-            }
-          }
-        } catch (error) {
-          console.error('Error fetching campaigns:', error);
-        }
-      }
-    } catch (error) {
-      console.error('Error fetching data:', error);
-      setAllYoutubers([]);
-      setYoutubers([]);
-    } finally {
-      setLoading(false);
-    }
+    return {
+      channelsScanned,
+      contactsFound,
+      emailFoundRate,
+      readyForOutreach,
+      needsReview,
+      queuedToInstantly,
+    };
+  }, [records]);
+
+  const selectedLeadCurrent = useMemo(() => {
+    if (!selectedLead) return null;
+    return records.find((record) => record.id === selectedLead.id) ?? selectedLead;
+  }, [records, selectedLead]);
+
+  const handleCategorySelect = (category: DiscoveryCategory) => {
+    setCategoryInput(category.label);
+    setSelectedCategory(category);
+    setNotification("");
   };
 
-  useEffect(() => {
-    fetchData();
-  }, []);
-
-  // AUTO-REFRESH DISABLED - Uncomment below to re-enable
-  // useEffect(() => {
-  //   if (!isRunning) return;
-
-  //   const checkStatus = async () => {
-  //     try {
-  //       const runsRes = await fetch(`${API_BASE}/api/discovery/active`);
-  //       if (runsRes.ok) {
-  //         const runsData = await runsRes.json();
-  //         const stillRunning = runsData.length > 0;
-  //         
-  //         if (!stillRunning) {
-  //           console.log('✅ Discovery completed - refreshing data...');
-  //           fetchData();
-  //         } else {
-  //           setActiveRuns(Array.isArray(runsData) ? runsData : []);
-  //         }
-  //       }
-  //     } catch (error) {
-  //       console.error('Error checking discovery status:', error);
-  //     }
-  //   };
-
-  //   const interval = setInterval(checkStatus, 3000); 
-  //   return () => clearInterval(interval);
-  // }, [isRunning]);
-
-  useEffect(() => {
-    let filtered = allYoutubers.filter(yt => yt.has_contact);
-
-    if (searchQuery.trim()) {
-      const query = searchQuery.toLowerCase();
-      filtered = filtered.filter(yt =>
-        yt.channel_title?.toLowerCase().includes(query) ||
-        yt.youtube_email?.toLowerCase().includes(query) ||
-        yt.scraped_email?.toLowerCase().includes(query) ||
-        yt.first_name?.toLowerCase().includes(query) ||
-        yt.business_name?.toLowerCase().includes(query)
-      );
-    }
-
-    setYoutubers(filtered);
-  }, [searchQuery, allYoutubers]);
-
   const startDiscovery = async () => {
-    if (!discoveryQuery.trim()) {
-      alert('Please enter a search query');
+    const typedCategory = categoryInput.trim() ? resolveDiscoveryCategory(categoryInput) : undefined;
+    const category = typedCategory ?? (!categoryInput.trim() ? selectedCategory : undefined);
+
+    if (!category) {
+      setRunStatus("Error");
+      setNotification("No prepared discovery set found. Choose one of the available categories below.");
+      setRecords([]);
+      setSelectedLead(null);
+      setActiveProgressStep(null);
+      setCompletedProgressSteps([]);
       return;
     }
 
-    try {
-      const response = await fetch(`${API_BASE}/api/discovery/start`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          query: discoveryQuery,
-          max_results: maxResults,
-          use_expansion: useExpansion,
-          campaign_id: selectedCampaign || null
-        })
-      });
+    setSelectedCategory(category);
+    setRunStatus("Running");
+    setNotification("");
+    setRecords([]);
+    setResultSearch("");
+    setStatusFilter("All");
+    setSelectedLead(null);
+    setActiveProgressStep(null);
+    setCompletedProgressSteps([]);
 
-      if (response.ok) {
-        const result = await response.json();
-        setShowDiscoveryForm(false);
-        setIsRunning(true);
-        fetchData(); 
-      } else {
-        alert('Failed to start discovery');
-      }
-    } catch (error) {
-      console.error('Error starting discovery:', error);
-      alert('Error starting discovery');
+    for (const progressStep of DISCOVERY_PROGRESS_STEPS) {
+      setActiveProgressStep(progressStep.step);
+      await sleep(progressStep.durationMs);
+      setCompletedProgressSteps((current) => [...current, progressStep.step]);
     }
+
+    const categoryRecords = getLeadsForCategory(category.id, maxResults);
+    setRecords(categoryRecords);
+    setRunStatus("Completed");
+    setActiveProgressStep(null);
+    setNotification(`${category.label} discovery completed with ${categoryRecords.length} creator leads ready for review.`);
   };
 
-  const pushToInstantly = async () => {
-    setIsPushing(true);
-    setPushResult(null);
-    try {
-      const response = await fetch(`${API_BASE}/api/instantly/push`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({})
-      });
-      const data = await response.json();
-      if (response.ok) {
-        setPushResult({ success: data.success, message: data.message, pushed: data.pushed });
-      } else {
-        setPushResult({ success: false, message: data.detail || 'Push failed', pushed: 0 });
-      }
-    } catch (error) {
-      setPushResult({ success: false, message: 'Network error', pushed: 0 });
-    } finally {
-      setIsPushing(false);
+  const refreshDashboard = () => {
+    setNotification("");
+    setResultSearch("");
+    setStatusFilter("All");
+    setSelectedLead(null);
+    setActiveProgressStep(null);
+    setCompletedProgressSteps([]);
+
+    if (!selectedCategory) {
+      setRunStatus("Idle");
+      setRecords([]);
+      setCategoryInput("");
+      return;
     }
+
+    const refreshedRecords = getLeadsForCategory(selectedCategory.id, maxResults);
+    setRecords(refreshedRecords);
+    setRunStatus(refreshedRecords.length ? "Completed" : "Idle");
   };
 
-  if (loading) {
-    return <div className={styles.loading}>Loading...</div>;
-  }
+  const pushToInstantly = () => {
+    const eligibleIds = records
+      .filter((record) => record.status === "Ready" && record.email && record.instantlyStatus !== "Queued")
+      .map((record) => record.id);
+
+    if (!eligibleIds.length) {
+      setNotification("No outreach-ready contacts available to queue.");
+      return;
+    }
+
+    setRecords((current) =>
+      current.map((record) =>
+        eligibleIds.includes(record.id) ? { ...record, instantlyStatus: "Queued" } : record
+      )
+    );
+    setNotification(`Queued ${eligibleIds.length} contacts to Creator Partnership Outreach.`);
+  };
+
+  const exportVisibleRecords = () => {
+    if (!visibleRecords.length) {
+      setNotification("No records available to export.");
+      return;
+    }
+
+    downloadCsv(visibleRecords);
+    setNotification(`Exported ${visibleRecords.length} visible records.`);
+  };
+
+  const markAsReviewed = () => {
+    if (!selectedLeadCurrent || selectedLeadCurrent.status !== "Needs Review") return;
+
+    setRecords((current) =>
+      current.map((record) =>
+        record.id === selectedLeadCurrent.id ? { ...record, status: "Ready" } : record
+      )
+    );
+    setSelectedLead({ ...selectedLeadCurrent, status: "Ready" });
+    setNotification(`${selectedLeadCurrent.channelName} marked as ready for outreach.`);
+  };
 
   return (
-    <div className={styles.container}>
-      <div className={styles.header}>
-        <h1>YouTuber Discovery Dashboard</h1>
-        <div className={styles.headerButtons}>
-          <button 
-            className={styles.startDiscoveryBtn} 
-            onClick={() => setShowDiscoveryForm(!showDiscoveryForm)}
-            disabled={isRunning}
-          >
-            🚀 {isRunning ? 'Discovery Running...' : 'Start Discovery'}
+    <main className={styles.container}>
+      <section className={styles.hero}>
+        <div>
+          <p className={styles.eyebrow}>Portfolio product</p>
+          <h1>Creator Lead Discovery</h1>
+          <p className={styles.subtitle}>
+            Find YouTube creators with public contact paths, creator fit signals, and outreach-ready lead data.
+          </p>
+        </div>
+        <div className={styles.headerActions}>
+          <button className={styles.secondaryButton} onClick={refreshDashboard} disabled={runStatus === "Running"}>
+            Refresh
           </button>
           <button
-            className={styles.pushInstantlyBtn}
-            onClick={() => { setPushResult(null); setShowPushModal(true); }}
-            disabled={isPushing || !stats?.total_contacts}
+            className={styles.secondaryButton}
+            onClick={exportVisibleRecords}
+            disabled={runStatus === "Running" || !visibleRecords.length}
           >
-            ✉️ {isPushing ? 'Pushing...' : 'Push to Instantly'}
+            Export CSV
           </button>
-          <button className={styles.refreshBtn} onClick={() => fetchData()}>
-            🔄 Refresh
+          <button
+            className={styles.accentButton}
+            onClick={pushToInstantly}
+            disabled={runStatus === "Running" || !records.length}
+          >
+            Push to Instantly
           </button>
         </div>
-      </div>
+      </section>
 
-      {/* Push to Instantly Modal */}
-      {showPushModal && (
-        <div className={styles.modal}>
-          <div className={styles.modalContent}>
-            <div className={styles.modalHeader}>
-              <h2>✉️ Push Contacts to Instantly</h2>
-              <button className={styles.closeBtn} onClick={() => setShowPushModal(false)}>✕</button>
-            </div>
-            <p style={{color: '#4a5568', marginBottom: '1rem'}}>
-              Push <strong>{stats?.total_contacts ?? 0}</strong> contacts from your database directly to your Instantly.ai campaign.
-            </p>
-            {pushResult && (
-              <div style={{
-                padding: '0.75rem 1rem',
-                borderRadius: '8px',
-                marginBottom: '1rem',
-                background: pushResult.success ? '#c6f6d5' : '#fed7d7',
-                color: pushResult.success ? '#22543d' : '#822727'
-              }}>
-                {pushResult.success ? '✅' : '❌'} {pushResult.message}
-              </div>
-            )}
-            <div className={styles.formActions}>
-              <button className={styles.cancelBtn} onClick={() => setShowPushModal(false)}>
-                Close
-              </button>
-              <button
-                className={styles.submitBtn}
-                onClick={pushToInstantly}
-                disabled={isPushing}
-              >
-                {isPushing ? '⏳ Pushing...' : '🚀 Push All Contacts'}
-              </button>
-            </div>
+      <section className={styles.discoveryPanel}>
+        <div className={styles.panelHeader}>
+          <div>
+            <h2>Choose a discovery category</h2>
+            <p>keyword/category to YouTube creator discovery to outreach-ready lead list</p>
           </div>
+          <span className={`${styles.runPill} ${styles[`run${runStatus}`]}`}>{runStatus}</span>
         </div>
-      )}
 
-      {showDiscoveryForm && (
-        <div className={styles.modal}>
-          <div className={styles.modalContent}>
-            <div className={styles.modalHeader}>
-              <h2>Start New Discovery</h2>
-              <button className={styles.closeBtn} onClick={() => setShowDiscoveryForm(false)}>✕</button>
-            </div>
-            <div className={styles.formGroup}>
-              <label>Search Query (e.g., "business coach", "fitness trainer")</label>
-              <input
-                type="text"
-                className={styles.formInput}
-                value={discoveryQuery}
-                onChange={(e) => setDiscoveryQuery(e.target.value)}
-                placeholder="Enter niche or industry..."
-              />
-            </div>
-            <div className={styles.formGroup}>
-              <label>Maximum Results</label>
-              <input
-                type="number"
-                className={styles.formInput}
-                value={maxResults}
-                onChange={(e) => setMaxResults(Math.min(parseInt(e.target.value) || 100, 200))}
-                min="10"
-                max="200"
-              />
-            </div>
-            
-            <div className={styles.formGroup}>
-              <label className={styles.checkboxLabel}>
-                <input
-                  type="checkbox"
-                  checked={useExpansion}
-                  onChange={(e) => setUseExpansion(e.target.checked)}
-                  className={styles.checkbox}
-                />
-                <span>🤖 Use Keyword Expansion (8x more results with AI)</span>
-              </label>
-              {useExpansion && (
-                <p className={styles.helpText}>
-                  ✨ AI will generate 8 similar keywords and search each one, then deduplicate results.
-                  Expected: 400-600 unique channels instead of 50-100.
-                </p>
-              )}
-            </div>
-            
-            {campaigns.length > 0 && (
-              <div className={styles.formGroup}>
-                <label>Instantly.ai Campaign (Optional)</label>
-                <select
-                  className={styles.formInput}
-                  value={selectedCampaign}
-                  onChange={(e) => setSelectedCampaign(e.target.value)}
-                >
-                  <option value="">📊 Export to CSV only</option>
-                  {campaigns.map((campaign) => (
-                    <option key={campaign.id} value={campaign.id}>
-                      🚀 {campaign.name}
-                    </option>
-                  ))}
-                </select>
-                {selectedCampaign && (
-                  <p className={styles.helpText}>
-                    ✉️ Leads will be pushed directly to Instantly.ai and saved as CSV backup
-                  </p>
-                )}
-              </div>
-            )}
-
-            <div className={styles.formActions}>
-              <button className={styles.cancelBtn} onClick={() => setShowDiscoveryForm(false)}>
-                Cancel
-              </button>
-              <button className={styles.submitBtn} onClick={startDiscovery}>
-                🚀 Start Discovery
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {activeRuns.length > 0 && (
-        <div className={styles.activeRuns}>
-          {activeRuns.map((run) => (
-            <div key={run.run_id} className={styles.runCard}>
-              <div className={styles.runHeader}>
-                <span className={styles.runQuery}>🔍 {run.query}</span>
-                <span className={styles.runStatus}>{run.status}</span>
-              </div>
-              <div className={styles.runMessage}>
-                {run.channels_found} channels discovered • {run.contacts_found} contacts found
-              </div>
-              <div className={styles.runMessage}>{run.message}</div>
-            </div>
+        <div className={styles.categoryGrid}>
+          {DISCOVERY_CATEGORIES.map((category) => (
+            <button
+              key={category.id}
+              className={`${styles.categoryChip} ${selectedCategory?.id === category.id ? styles.categoryChipActive : ""}`}
+              onClick={() => handleCategorySelect(category)}
+              disabled={runStatus === "Running"}
+            >
+              {category.label}
+            </button>
           ))}
         </div>
-      )}
 
-      {stats && (
-        <div className={styles.statsGrid}>
-          <div className={styles.statCard}>
-            <div className={styles.statIcon}>👥</div>
-            <div className={styles.statValue}>{stats.total_youtubers}</div>
-            <div className={styles.statLabel}>Total Channels</div>
-          </div>
-          <div className={styles.statCard}>
-            <div className={styles.statIcon}>✉️</div>
-            <div className={styles.statValue}>{stats.total_contacts}</div>
-            <div className={styles.statLabel}>Contacts Found</div>
-          </div>
-          <div className={styles.statCard}>
-            <div className={styles.statIcon}>📊</div>
-            <div className={styles.statValue}>{(stats.success_rate || 0).toFixed(1)}%</div>
-            <div className={styles.statLabel}>Success Rate</div>
-          </div>
-        </div>
-      )}
-
-      {/* Goals & Progress Tracking */}
-      {progress && (
-        <div className={styles.progressSection}>
-          <h2 className={styles.sectionTitle}>🎯 Goals & Progress</h2>
-          
-          {/* Daily Progress */}
-          <div className={styles.progressCard}>
-            <div className={styles.progressHeader}>
-              <div>
-                <h3 className={styles.progressTitle}>📅 Daily Goal</h3>
-                <p className={styles.progressSubtitle}>Target: {progress.daily.goal.toLocaleString()} contacts</p>
-              </div>
-              <div className={styles.progressStats}>
-                <span className={styles.progressActual}>{progress.daily.actual}</span>
-                <span className={styles.progressSeparator}>/</span>
-                <span className={styles.progressGoal}>{progress.daily.goal}</span>
-              </div>
-            </div>
-            <div className={styles.progressBarContainer}>
-              <div 
-                className={`${styles.progressBar} ${styles[progress.daily.status]}`}
-                style={{width: `${Math.min(progress.daily.percentage, 100)}%`}}
-              ></div>
-            </div>
-            <div className={styles.progressFooter}>
-              <span className={styles.progressPercentage}>{progress.daily.percentage}% Complete</span>
-              <span className={styles.progressRemaining}>{progress.daily.remaining} remaining</span>
-            </div>
-          </div>
-
-          {/* Weekly Progress */}
-          <div className={styles.progressCard}>
-            <div className={styles.progressHeader}>
-              <div>
-                <h3 className={styles.progressTitle}>📆 Weekly Goal</h3>
-                <p className={styles.progressSubtitle}>Target: {progress.weekly.goal.toLocaleString()} contacts</p>
-              </div>
-              <div className={styles.progressStats}>
-                <span className={styles.progressActual}>{progress.weekly.actual}</span>
-                <span className={styles.progressSeparator}>/</span>
-                <span className={styles.progressGoal}>{progress.weekly.goal}</span>
-              </div>
-            </div>
-            <div className={styles.progressBarContainer}>
-              <div 
-                className={`${styles.progressBar} ${styles[progress.weekly.status]}`}
-                style={{width: `${Math.min(progress.weekly.percentage, 100)}%`}}
-              ></div>
-            </div>
-            <div className={styles.progressFooter}>
-              <span className={styles.progressPercentage}>{progress.weekly.percentage}% Complete</span>
-              <span className={styles.progressRemaining}>{progress.weekly.remaining} remaining</span>
-            </div>
-          </div>
-
-          {/* Monthly Progress */}
-          <div className={styles.progressCard}>
-            <div className={styles.progressHeader}>
-              <div>
-                <h3 className={styles.progressTitle}>🗓️ Monthly Goal</h3>
-                <p className={styles.progressSubtitle}>Target: {progress.monthly.goal.toLocaleString()} contacts</p>
-              </div>
-              <div className={styles.progressStats}>
-                <span className={styles.progressActual}>{progress.monthly.actual}</span>
-                <span className={styles.progressSeparator}>/</span>
-                <span className={styles.progressGoal}>{progress.monthly.goal}</span>
-              </div>
-            </div>
-            <div className={styles.progressBarContainer}>
-              <div 
-                className={`${styles.progressBar} ${styles[progress.monthly.status]}`}
-                style={{width: `${Math.min(progress.monthly.percentage, 100)}%`}}
-              ></div>
-            </div>
-            <div className={styles.progressFooter}>
-              <span className={styles.progressPercentage}>{progress.monthly.percentage}% Complete</span>
-              <span className={styles.progressRemaining}>{progress.monthly.remaining} remaining</span>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Search Bar */}
-      <div className={styles.searchContainer}>
-        <input
-          type="text"
-          placeholder="🔍 Search by channel name, email, or business..."
-          className={styles.searchInput}
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-        />
-        {searchQuery && (
-          <button 
-            className={styles.clearBtn} 
-            onClick={() => setSearchQuery('')}
-          >
-            ✕
+        <div className={styles.searchRow}>
+          <input
+            className={styles.categoryInput}
+            value={categoryInput}
+            onChange={(event) => {
+              setCategoryInput(event.target.value);
+              setNotification("");
+            }}
+            placeholder="Type a supported category or alias, such as fitness, real estate, beauty, ai..."
+            disabled={runStatus === "Running"}
+          />
+          <button className={styles.primaryButton} onClick={startDiscovery} disabled={runStatus === "Running"}>
+            {runStatus === "Running" ? "Running Discovery" : "Start Discovery"}
           </button>
-        )}
-      </div>
+        </div>
 
-      {/* YouTubers List */}
-      <div className={styles.list}>
-        {!Array.isArray(youtubers) || youtubers.length === 0 ? (
-          <div className={styles.empty}>
-            {searchQuery ? 'No channels found matching your search' : 'No channels yet'}
+        {notification && (
+          <div className={runStatus === "Error" ? styles.alertError : styles.alertInfo}>{notification}</div>
+        )}
+      </section>
+
+      <section className={styles.progressPanel}>
+        <div className={styles.panelHeader}>
+          <div>
+            <h2>Run status and progress</h2>
+            <p>{selectedCategory ? selectedCategory.label : "No discovery run selected."}</p>
           </div>
-        ) : (
-          youtubers.map((yt) => {
-            const email = yt.youtube_email || yt.scraped_email;
-            const firstName = yt.first_name;
-            const source = yt.youtube_email ? 'YouTube' : 'Website';
+        </div>
+
+        <div className={styles.progressTimeline}>
+          {DISCOVERY_PROGRESS_STEPS.map((step) => {
+            const isActive = activeProgressStep === step.step;
+            const isComplete = completedProgressSteps.includes(step.step);
 
             return (
-              <div key={yt.channel_id} className={styles.ytCard}>
-                <div className={styles.ytHeader}>
-                  <div className={styles.ytInfo}>
-                    <a
-                      href={yt.channel_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={styles.ytTitle}
-                    >
-                      {yt.channel_title}
-                    </a>
-                    <div className={styles.ytMeta}>
-                      <span>👥 {(yt.subscribers || 0).toLocaleString()} subscribers</span>
-                      {yt.website_url && (
-                        <a
-                          href={yt.website_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className={styles.website}
-                        >
-                          🔗 Website
-                        </a>
-                      )}
-                    </div>
-                  </div>
-                  {email && (
-                    <span className={styles.badge}>
-                      {source}
-                    </span>
-                  )}
-                </div>
-
-                <div className={styles.contact}>
-                  <div className={styles.contactItem}>
-                    <strong>Email:</strong>
-                    <a href={`mailto:${email}`} className={styles.email}>
-                      {email}
-                    </a>
-                  </div>
-                  {firstName && (
-                    <div className={styles.contactItem}>
-                      <strong>Name:</strong> {firstName}
-                    </div>
-                  )}
-                  {yt.phone && (
-                    <div className={styles.contactItem}>
-                      <strong>Phone:</strong> {yt.phone}
-                    </div>
-                  )}
-                  {yt.business_name && (
-                    <div className={styles.contactItem}>
-                      <strong>Business:</strong> {yt.business_name}
-                    </div>
-                  )}
+              <div
+                key={step.step}
+                className={`${styles.progressStep} ${isActive ? styles.progressActive : ""} ${
+                  isComplete ? styles.progressComplete : ""
+                }`}
+              >
+                <div className={styles.stepMarker}>{isComplete ? "OK" : step.step}</div>
+                <div>
+                  <h3>{step.label}</h3>
+                  <p>{step.detail}</p>
                 </div>
               </div>
             );
-          })
-        )}
-      </div>
+          })}
+        </div>
+      </section>
+
+      <section className={styles.metricsGrid} aria-label="Discovery metrics">
+        <div className={styles.metricCard}>
+          <span>Channels scanned</span>
+          <strong>{formatNumber(metrics.channelsScanned)}</strong>
+        </div>
+        <div className={styles.metricCard}>
+          <span>Contacts found</span>
+          <strong>{formatNumber(metrics.contactsFound)}</strong>
+        </div>
+        <div className={styles.metricCard}>
+          <span>Email found rate</span>
+          <strong>{metrics.emailFoundRate}%</strong>
+        </div>
+        <div className={styles.metricCard}>
+          <span>Ready for outreach</span>
+          <strong>{formatNumber(metrics.readyForOutreach)}</strong>
+        </div>
+        <div className={styles.metricCard}>
+          <span>Needs review</span>
+          <strong>{formatNumber(metrics.needsReview)}</strong>
+        </div>
+        <div className={styles.metricCard}>
+          <span>Queued to Instantly</span>
+          <strong>{formatNumber(metrics.queuedToInstantly)}</strong>
+        </div>
+      </section>
+
+      <section className={styles.resultsShell}>
+        <div className={styles.resultsMain}>
+          <div className={styles.resultsHeader}>
+            <div>
+              <h2>Creator lead results</h2>
+              <p>
+                {records.length
+                  ? `${visibleRecords.length} of ${records.length} records visible`
+                  : "No discovery run selected. Choose a category above to start."}
+              </p>
+            </div>
+          </div>
+
+          <div className={styles.controls}>
+            <input
+              className={styles.resultSearch}
+              value={resultSearch}
+              onChange={(event) => setResultSearch(event.target.value)}
+              placeholder="Search loaded records by channel, creator, business, niche, email, source, or notes"
+              disabled={!records.length || runStatus === "Running"}
+            />
+            <div className={styles.statusFilters}>
+              {STATUS_FILTERS.map((filter) => (
+                <button
+                  key={filter}
+                  className={statusFilter === filter ? styles.filterActive : styles.filterButton}
+                  onClick={() => setStatusFilter(filter)}
+                  disabled={!records.length || runStatus === "Running"}
+                >
+                  {filter}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {!records.length ? (
+            <div className={styles.emptyState}>
+              <h3>No discovery run selected.</h3>
+              <p>Choose a category above to start.</p>
+            </div>
+          ) : !visibleRecords.length ? (
+            <div className={styles.emptyState}>
+              <h3>No records available to export.</h3>
+              <p>Adjust the search or status filter to view matching creator leads.</p>
+            </div>
+          ) : (
+            <div className={styles.tableWrap}>
+              <table className={styles.resultsTable}>
+                <thead>
+                  <tr>
+                    <th>Channel</th>
+                    <th>Creator</th>
+                    <th>Niche</th>
+                    <th>Subscribers</th>
+                    <th>Avg views</th>
+                    <th>Email</th>
+                    <th>Contact source</th>
+                    <th>Fit score</th>
+                    <th>Status</th>
+                    <th>Instantly status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleRecords.map((record) => (
+                    <tr
+                      key={record.id}
+                      className={selectedLeadCurrent?.id === record.id ? styles.selectedRow : ""}
+                      onClick={() => setSelectedLead(record)}
+                    >
+                      <td>
+                        <strong>{record.channelName}</strong>
+                        <span>{record.businessName}</span>
+                      </td>
+                      <td>{record.creatorName}</td>
+                      <td>{record.niche}</td>
+                      <td>{formatNumber(record.subscribers)}</td>
+                      <td>{formatNumber(record.avgViews)}</td>
+                      <td>{record.email || "Not found"}</td>
+                      <td>{record.contactSource}</td>
+                      <td>{record.fitScore}</td>
+                      <td>
+                        <span className={`${styles.statusPill} ${styles[`status${record.status.replace(/\s/g, "")}`]}`}>
+                          {record.status}
+                        </span>
+                      </td>
+                      <td>{record.instantlyStatus}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        <aside className={styles.detailPanel}>
+          {selectedLeadCurrent ? (
+            <>
+              <div className={styles.detailHeader}>
+                <div>
+                  <span>Lead detail</span>
+                  <h2>{selectedLeadCurrent.channelName}</h2>
+                </div>
+                <button className={styles.closeButton} onClick={() => setSelectedLead(null)} aria-label="Close details">
+                  x
+                </button>
+              </div>
+
+              <div className={styles.detailGrid}>
+                <DetailItem label="Channel" value={selectedLeadCurrent.channelName} />
+                <DetailItem label="Creator" value={selectedLeadCurrent.creatorName} />
+                <DetailItem label="Business" value={selectedLeadCurrent.businessName} />
+                <DetailItem label="Niche" value={selectedLeadCurrent.niche} />
+                <DetailItem label="Subscriber count" value={formatNumber(selectedLeadCurrent.subscribers)} />
+                <DetailItem label="Average views" value={formatNumber(selectedLeadCurrent.avgViews)} />
+                <DetailItem label="Engagement rate" value={selectedLeadCurrent.engagementRate} />
+                <DetailItem label="Fit score" value={String(selectedLeadCurrent.fitScore)} />
+                <DetailItem label="Contact source" value={selectedLeadCurrent.contactSource} />
+                <DetailItem label="Email" value={selectedLeadCurrent.email || "Not found"} />
+                <DetailLink label="Website" href={selectedLeadCurrent.websiteUrl} />
+                <DetailLink label="YouTube URL" href={selectedLeadCurrent.youtubeUrl} />
+                <DetailItem label="Reason found" value={selectedLeadCurrent.reasonFound} />
+                <DetailItem label="Notes" value={selectedLeadCurrent.notes} />
+                <DetailItem label="Status" value={selectedLeadCurrent.status} />
+                <DetailItem label="Instantly status" value={selectedLeadCurrent.instantlyStatus} />
+                <DetailItem label="Discovered date" value={selectedLeadCurrent.discoveredAt} />
+              </div>
+
+              {selectedLeadCurrent.status === "Needs Review" && (
+                <button className={styles.primaryButton} onClick={markAsReviewed}>
+                  Mark as Reviewed
+                </button>
+              )}
+            </>
+          ) : (
+            <div className={styles.detailEmpty}>
+              <h2>Lead detail</h2>
+              <p>Click a creator lead to review contact paths, fit signals, and outreach status.</p>
+            </div>
+          )}
+        </aside>
+      </section>
+    </main>
+  );
+}
+
+function DetailItem({ label, value }: { label: string; value: string }) {
+  return (
+    <div className={styles.detailItem}>
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </div>
+  );
+}
+
+function DetailLink({ label, href }: { label: string; href: string }) {
+  return (
+    <div className={styles.detailItem}>
+      <span>{label}</span>
+      <a href={href} target="_blank" rel="noopener noreferrer">
+        {href}
+      </a>
     </div>
   );
 }
